@@ -78,9 +78,15 @@ def create_app(service: ContentService, rt: Runtime) -> FastAPI:
 
     @app.get("/health")
     async def health() -> JSONResponse:
+        monitor = getattr(app.state, "telegram_health", None)
+        telegram = monitor.snapshot() if monitor is not None else {
+            "status": "starting" if settings.telegram_bot_token else "disabled"
+        }
+        healthy = telegram["status"] in {"ok", "disabled"}
         return JSONResponse(
             {
-                "status": "ok",
+                "status": "ok" if healthy else "degraded",
+                "telegram": telegram,
                 "threads_connected": bool(rt.token and rt.user_id),
                 "username": rt.username or None,
                 "paused": rt.get_bool("paused"),
@@ -91,7 +97,8 @@ def create_app(service: ContentService, rt: Runtime) -> FastAPI:
                 "knowledge_entries": store.project_knowledge_stats()["active"],
                 "posting_frequency": len(rt.posting_times),
                 "posting_jitter_minutes": rt.posting_jitter_minutes,
-            }
+            },
+            status_code=200 if healthy else 503,
         )
 
     @app.get("/media/stock/{token}", response_model=None)

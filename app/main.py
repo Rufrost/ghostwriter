@@ -9,12 +9,13 @@ import sys
 
 import uvicorn
 
-from .bot import build_dispatcher, configure_bot_menu
+from .bot import build_dispatcher, configure_bot_menu, run_bot
 from .config import settings
 from .db import Store
 from .runtime import Runtime
 from .scheduler import Scheduler
 from .service import ContentService
+from .telegram_health import TelegramHealth
 from .web import create_app
 
 log = logging.getLogger("ghostwriter")
@@ -64,12 +65,19 @@ async def main() -> int:
     tasks: list[asyncio.Task] = []
     bot_dp = None
     bot = None
+    menu_task = None
     if settings.telegram_bot_token:
         bot_dp, notifier, bot = build_dispatcher(service, rt, scheduler, admin_ids)
-        await configure_bot_menu(bot)
+        telegram_health = TelegramHealth(
+            stale_after=settings.telegram_polling_timeout + bot.session.timeout + 10
+        )
+        app.state.telegram_health = telegram_health
+        bot.session.middleware(telegram_health)
+        # Optional menu registration must not block web/scheduler startup.
+        menu_task = asyncio.create_task(configure_bot_menu(bot), name="telegram-menu")
         scheduler.start()
-        tasks.append(asyncio.create_task(bot_dp.start_polling(bot), name="bot"))
-        log.info("Telegram-бот запущен. Расписание: %s", scheduler.describe())
+        tasks.append(asyncio.create_task(run_bot(bot_dp, bot), name="bot"))
+        log.info("Telegram-бот: подключение запущено. Расписание: %s", scheduler.describe())
     else:
         scheduler.start()
 
@@ -103,6 +111,9 @@ async def main() -> int:
         if bot_dp is not None:
             with contextlib.suppress(Exception):
                 await bot_dp.stop_polling()
+        if menu_task is not None:
+            menu_task.cancel()
+            await asyncio.gather(menu_task, return_exceptions=True)
         if bot is not None:
             with contextlib.suppress(Exception):
                 await bot.session.close()

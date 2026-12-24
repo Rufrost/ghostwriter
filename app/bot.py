@@ -12,6 +12,7 @@ from typing import Any
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
+from aiogram.exceptions import TelegramNetworkError, TelegramServerError
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -1942,8 +1943,18 @@ def build_dispatcher(
 
 
 async def run_bot(dp: Dispatcher, bot: Bot) -> None:
+    # aiogram calls bot.me() before its polling retry loop. Cache it only after
+    # success so an API outage at startup does not terminate the whole service.
+    while True:
+        try:
+            await bot.me()
+            break
+        except (TelegramNetworkError, TelegramServerError) as exc:
+            log.warning("Telegram недоступен при подключении (%s), повтор через 5 с", type(exc).__name__)
+            await asyncio.sleep(5)
     await dp.start_polling(
         bot,
         allowed_updates=dp.resolve_used_update_types(),
         polling_timeout=settings.telegram_polling_timeout,
+        handle_signals=False,
     )
